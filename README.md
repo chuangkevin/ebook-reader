@@ -4,7 +4,7 @@
 
 ![readflix intro](docs/media/ebook-reader-intro.gif)
 
-**介紹影片（有聲，35 秒）／Intro video with sound (35 s):** [MP4](docs/media/ebook-reader-intro.mp4)
+**介紹影片（有聲，35 秒）／Intro video with sound (35 s):** [MP4](docs/media/ebook-reader-intro.mp4)　／直式 9:16 版 Vertical 9:16: [MP4](docs/media/ebook-reader-intro-vertical.mp4)
 
 - 全家共用的電子書閱讀器：點自己的名字就進書庫，每個人的閱讀進度分開保存。
   A reader shared by the whole family: tap your name to open your library, and
