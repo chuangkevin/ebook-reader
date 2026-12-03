@@ -2,6 +2,20 @@
 
 跨裝置同步的電子書閱讀平台。多人共用一台伺服器，各自選擇使用者後即可繼續閱讀，像 Netflix 的使用者切換體驗。
 
+![readflix intro](docs/media/ebook-reader-intro.gif)
+
+**介紹影片（有聲，39 秒）／Intro video with sound (39 s):** [MP4](docs/media/ebook-reader-intro.mp4)
+
+- 自架的家用電子書閱讀器：點自己的名字就進書庫，每個人的閱讀進度分開保存。
+  A self-hosted reader for the whole family: tap your name to open your library, and
+  each reader keeps their own progress.
+- 功能：直排由右往左翻頁、直排／橫排與暖紙色／深色即時切換、手機與 Surface Duo 都能讀。
+  Features: right-to-left vertical reading, instant switching between vertical and
+  horizontal layout and between warm-paper and dark themes, and phone and Surface Duo support.
+- 影片是本機實際執行的畫面；書是公版古文，讀者名稱是虛構的。
+  The video shows the app running locally; the books are public-domain classical texts
+  and the reader names are fictional.
+
 ## 技術棧
 
 - **前端**：React 19 + MUI 7 + Vite + TypeScript
