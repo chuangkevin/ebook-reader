@@ -4,10 +4,10 @@
 
 ![readflix intro](docs/media/ebook-reader-intro.gif)
 
-**介紹影片（有聲，39 秒）／Intro video with sound (39 s):** [MP4](docs/media/ebook-reader-intro.mp4)
+**介紹影片（有聲，35 秒）／Intro video with sound (35 s):** [MP4](docs/media/ebook-reader-intro.mp4)
 
-- 自架的家用電子書閱讀器：點自己的名字就進書庫，每個人的閱讀進度分開保存。
-  A self-hosted reader for the whole family: tap your name to open your library, and
+- 全家共用的電子書閱讀器：點自己的名字就進書庫，每個人的閱讀進度分開保存。
+  A reader shared by the whole family: tap your name to open your library, and
   each reader keeps their own progress.
 - 功能：直排由右往左翻頁、直排／橫排與暖紙色／深色即時切換、手機與 Surface Duo 都能讀。
   Features: right-to-left vertical reading, instant switching between vertical and
