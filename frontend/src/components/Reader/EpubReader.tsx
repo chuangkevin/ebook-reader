@@ -8,7 +8,7 @@ import {
 
 import './EpubReader.css'
 import { convertDoc } from '../../utils/opencc'
-import { measureViewportHingeGap, spreadGutterPx } from '../../utils/viewportSegments'
+import { measureViewportHingeGap, spreadGutterPx, supportsVerticalSpread } from '../../utils/viewportSegments'
 import { READER_FONT_FAMILY } from '../../utils/readerFont'
 // @ts-ignore
 import { SectionProgress } from '../../lib/foliate-js/progress.js'
@@ -96,9 +96,9 @@ function applyPageLayout(
   fontSize = 18,
 ) {
   const horizontal = writingMode !== 'vertical-rl'
-  // foliate-js renders a "two-column" spread as stacked blocks in vertical
-  // writing, so vertical stays single-page; the two-page toggle applies to
-  // horizontal reading only.
+  // foliate-js stacks its two columns top and bottom in vertical writing, so a
+  // vertical spread uses our own `vertical-spread` layout instead.
+  const verticalSpread = pageLayout === 'spread' && !horizontal && supportsVerticalSpread()
   const spread = pageLayout === 'spread' && horizontal
   paginator.setAttribute('max-column-count', spread ? '2' : '1')
   // Keep the top/bottom page margin tight; foliate-js defaults to 48px which
@@ -119,6 +119,19 @@ function applyPageLayout(
   const perPage = spread ? 2 : 1
   const pageWidth = paginator.clientWidth
   const pageHeight = paginator.clientHeight
+  if (verticalSpread) {
+    const centerGap = spreadGutterPx(measureViewportHingeGap(), pageWidth / 2, gap)
+    const sideMargin = Math.min(72, Math.max(16, Math.round((pageWidth / 2) * gap)))
+    // The layout keeps half the centre gap outside each page already.
+    const width = pageWidth - 2 * Math.max(0, sideMargin - centerGap / 2)
+    paginator.setAttribute('vertical-spread', `${centerGap}`)
+    paginator.setAttribute('gap', '0%')
+    top?.style.setProperty('--_max-width', `${Math.round(width)}px`)
+    top?.style.setProperty('--_max-height', `${Math.max(0, pageHeight - MARGIN * 2)}px`)
+    if (render && paginator.getContents?.().some(({ doc }) => Boolean(doc))) paginator.render?.()
+    return
+  }
+  paginator.removeAttribute('vertical-spread')
   // foliate-js sizes the gap from the text-flow extent (height in vertical).
   const flowSize = horizontal ? pageWidth : pageHeight
   const pageFlowSize = horizontal ? pageWidth / perPage : pageHeight

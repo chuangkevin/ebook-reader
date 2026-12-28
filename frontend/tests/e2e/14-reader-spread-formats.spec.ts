@@ -12,6 +12,9 @@ const __dirname = path.dirname(__filename)
 const TXT_PATH = path.resolve(__dirname, '../fixtures/minimal.txt')
 const EPUB_PATH = path.resolve(__dirname, '../fixtures/minimal.epub')
 
+const LONG_TXT_PATH = path.resolve(__dirname, '../fixtures/long.txt')
+const LONG_EPUB_PATH = path.resolve(__dirname, '../fixtures/long.epub')
+
 let testUser: Awaited<ReturnType<typeof createUser>> | undefined
 let testBook: Awaited<ReturnType<typeof uploadBook>> | undefined
 let temporaryPdfPath: string | undefined
@@ -116,6 +119,10 @@ test('PDF 雙頁模式並排顯示兩頁，翻頁移動一組', async ({ page })
 
 test('TXT 雙頁模式以兩欄排版', async ({ page }) => {
   await openBook(page, TXT_PATH)
+  await fetch(`http://localhost:3003/api/users/${testUser!.id}/settings`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ writingMode: 'horizontal-tb', fontSize: 18 }),
+  })
+  await page.reload()
   const content = page.getByTestId('txt-reader-content')
   await expect(content).toBeVisible()
   await expect.poll(() => content.evaluate((element) => getComputedStyle(element).columnCount)).toBe('2')
@@ -183,4 +190,78 @@ test('直排在小螢幕維持單欄且四邊邊距完整', async ({ page }) => 
   expect(layout.right).toBeGreaterThanOrEqual(40)
   expect(layout.top).toBeGreaterThanOrEqual(20)
   expect(layout.bottom).toBeGreaterThanOrEqual(20)
+})
+
+// Surface Duo 1 展開：實體 2700x1800，WebView 不回報螢幕分段。
+test.describe('Surface Duo 展開直排', () => {
+  test.use({ viewport: { width: 1080, height: 696 }, deviceScaleFactor: 2.5, contextOptions: { screen: { width: 1080, height: 720 } } })
+
+  async function openOnDuo(page: import('@playwright/test').Page, filePath: string, layout: 'single' | 'spread') {
+    testUser = await createUser(`__test14_${Date.now()}`)
+    testBook = await uploadBook(filePath, testUser.id)
+    await page.addInitScript(([id, value]) => localStorage.setItem(`readflix.reader.pageLayout.${id}`, value), [testUser.id, layout])
+    await page.goto('/')
+    await page.getByText(testUser.name).click()
+    await page.waitForURL('/library')
+    await page.getByRole('link', { name: `閱讀 ${testBook.title}` }).click()
+    await page.waitForURL((url) => url.pathname === `/reader/${testBook?.id}`)
+    await page.waitForTimeout(1500)
+  }
+
+  // 畫面上每一行字的左右位置（相對於視窗）。
+  const visibleLines = (page: import('@playwright/test').Page) => page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator') as HTMLElement & { getContents(): { doc: Document }[] } | null
+    const doc = paginator ? paginator.getContents()[0].doc : document
+    const root = paginator ? doc.body : document.querySelector('[data-testid="txt-reader-content"]')!
+    const frame = doc.defaultView!.frameElement?.getBoundingClientRect()
+    const offset = frame?.left ?? 0
+    const lines: { left: number; right: number; top: number; text: string }[] = []
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      const range = doc.createRange()
+      range.selectNodeContents(walker.currentNode)
+      for (const rect of range.getClientRects()) {
+        const left = rect.left + offset, right = rect.right + offset
+        if (rect.height > 0 && right > 0 && left < innerWidth) lines.push({ left, right, top: rect.top + (frame?.top ?? 0), text: walker.currentNode.textContent!.slice(0, 12) })
+      }
+    }
+    return lines
+  })
+
+  for (const [name, filePath] of [['EPUB', LONG_EPUB_PATH], ['TXT', LONG_TXT_PATH]]) {
+    test(`${name} 雙頁：每次翻頁中間都留白`, async ({ page }) => {
+      await openOnDuo(page, filePath, 'spread')
+      let both = 0
+      for (let turn = 0; turn < 12; turn++) {
+        const lines = await visibleLines(page)
+        expect(lines.filter(({ left, right }) => right > 505 && left < 575), `第 ${turn} 次翻頁`).toEqual([])
+        expect(lines.filter(({ left, right }) => left < 0 || right > 1080), `第 ${turn} 次翻頁`).toEqual([])
+        if (lines.some(({ left }) => left > 540) && lines.some(({ right }) => right < 540)) both++
+        await page.locator('.epub-tap-right').click()
+        await page.waitForTimeout(300)
+      }
+      expect(both).toBeGreaterThan(5)
+
+      // 往回翻、重新開書後位置不變，中間仍留白。
+      await page.locator('.epub-tap-left').click()
+      await page.waitForTimeout(1500)
+      const before = await visibleLines(page)
+      await page.reload()
+      await page.waitForTimeout(2500)
+      expect(await visibleLines(page)).toEqual(before)
+    })
+
+    test(`${name} 單頁：文字只在一個螢幕`, async ({ page }) => {
+      await openOnDuo(page, filePath, 'single')
+      const box = (await page.locator('.epub-reader-root').boundingBox())!
+      expect(box.x + box.width).toBeLessThanOrEqual(540)
+      const area = (await page.locator('.epub-reader-root').locator('xpath=../..').boundingBox())!
+      expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height + 1)
+
+      const before = await visibleLines(page)
+      await page.locator('.epub-tap-right').click()
+      await page.waitForTimeout(500)
+      expect(await visibleLines(page)).not.toEqual(before)
+    })
+  }
 })

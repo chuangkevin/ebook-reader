@@ -27,8 +27,8 @@ async function openReader(page: Page) {
   await page.waitForLoadState('networkidle')
   await page.getByText(testUser.name).click()
   await page.waitForURL('/library')
-  await page.getByText(testBook.title).click()
-  await page.waitForURL(`/reader/${testBook.id}`)
+  await page.getByRole('link', { name: `閱讀 ${testBook.title}` }).first().click()
+  await page.waitForURL((url) => url.pathname === `/reader/${testBook.id}`)
   await page.waitForSelector('foliate-paginator', { timeout: 10000 })
   await page.waitForTimeout(2500)
   // Install relocate listener to capture visible range text
@@ -202,8 +202,8 @@ test.describe('進度還原（重開閱讀器）', () => {
     await page.waitForTimeout(1000)
 
     // 重新進入 — need to re-install the relocate listener
-    await page.getByText(testBook.title).click()
-    await page.waitForURL(`/reader/${testBook.id}`)
+    await page.getByRole('link', { name: `閱讀 ${testBook.title}` }).first().click()
+    await page.waitForURL((url) => url.pathname === `/reader/${testBook.id}`)
     await page.waitForSelector('foliate-paginator', { timeout: 10000 })
     await page.waitForTimeout(3000)
     await page.evaluate(() => {
@@ -257,8 +257,8 @@ test.describe('進度還原（重開閱讀器）', () => {
     await page.waitForURL('/library')
     await page.waitForTimeout(1000)
 
-    await page.getByText(testBook.title).click()
-    await page.waitForURL(`/reader/${testBook.id}`)
+    await page.getByRole('link', { name: `閱讀 ${testBook.title}` }).first().click()
+    await page.waitForURL((url) => url.pathname === `/reader/${testBook.id}`)
     await page.waitForSelector('foliate-paginator', { timeout: 10000 })
     await page.waitForTimeout(3000)
 

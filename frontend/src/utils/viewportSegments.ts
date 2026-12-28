@@ -113,12 +113,27 @@ export function measureViewportSegments(): ViewportSegments {
   const viewWidth = window.innerWidth
   const viewHeight = window.innerHeight
   if (
-    viewWidth >= 1300 && viewWidth <= 1450 && viewHeight >= 550 && viewHeight <= 950 &&
-    viewWidth / viewHeight >= 1.45
+    isSpannedSurfaceDuo() ||
+    (viewWidth >= 1300 && viewWidth <= 1450 && viewHeight >= 550 && viewHeight <= 950 &&
+      viewWidth / viewHeight >= 1.45)
   ) {
     return manualViewportSegments(48)
   }
   return { horizontal: null, stacked: null }
+}
+
+// Vertical two-page spreads need multicol wrapping (Chromium only so far).
+export function supportsVerticalSpread(): boolean {
+  return typeof CSS !== 'undefined' && CSS.supports('column-wrap', 'wrap') && CSS.supports('column-height', '1px')
+}
+
+// Android WebView on Surface Duo reports no segments, and its CSS size depends
+// on the display density, so recognise the pair of panels by physical pixels.
+function isSpannedSurfaceDuo(): boolean {
+  const { width, height } = window.screen
+  const ratio = window.devicePixelRatio
+  return Math.abs(width * ratio - 2700) <= 6 && Math.abs(height * ratio - 1800) <= 6
+    && Math.abs(window.innerWidth - width) <= 2
 }
 
 // Edge ≥97 on spanned foldables publishes the segment rects here; other
@@ -172,8 +187,9 @@ export function measureHorizontalViewportSegments(): HorizontalViewportSegments 
   const viewWidth = window.innerWidth
   const viewHeight = window.innerHeight
   if (
-    viewWidth >= 1300 && viewWidth <= 1450 && viewHeight >= 550 && viewHeight <= 950 &&
-    viewWidth / viewHeight >= 1.45
+    isSpannedSurfaceDuo() ||
+    (viewWidth >= 1300 && viewWidth <= 1450 && viewHeight >= 550 && viewHeight <= 950 &&
+      viewWidth / viewHeight >= 1.45)
   ) {
     const paneWidth = (viewWidth - 48) / 2
     return resolveHorizontalViewportSegments(

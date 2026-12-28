@@ -306,7 +306,40 @@ class View {
         this.setImageSize()
         this.expand()
     }
-    columnize({ width, height, gap, columnWidth }) {
+    // Vertical writing as a two-page spread: each column is one page as tall as
+    // the view, and columns wrap in the block direction, so pages run right to
+    // left with `centerGap` between them.
+    columnizeVerticalSpread({ width, height, centerGap, margin }) {
+        this.#size = width
+        const doc = this.document
+        setStylesImportant(doc.documentElement, {
+            'box-sizing': 'border-box',
+            'width': `${width}px`,
+            'height': `${height}px`,
+            'padding': `${margin}px ${centerGap / 2}px`,
+            'column-width': `${Math.trunc(height - margin * 2)}px`,
+            'column-height': `${width / 2 - centerGap}px`,
+            'column-wrap': 'wrap',
+            'column-gap': '0',
+            'row-gap': `${centerGap}px`,
+            'column-fill': 'auto',
+            'overflow': 'hidden',
+            'overflow-wrap': 'break-word',
+            'position': 'static', 'border': '0', 'margin': '0',
+            'max-height': 'none', 'max-width': 'none',
+            'min-height': 'none', 'min-width': 'none',
+        })
+        setStylesImportant(doc.body, {
+            'max-height': 'none',
+            'max-width': 'none',
+            'margin': '0',
+        })
+        this.setImageSize()
+        this.expand()
+    }
+    columnize(layout) {
+        const { width, height, gap, columnWidth, centerGap } = layout
+        if (centerGap) return this.columnizeVerticalSpread(layout)
         const vertical = this.#vertical
         this.#size = vertical ? height : width
 
@@ -316,8 +349,11 @@ class View {
             'column-width': `${Math.trunc(columnWidth)}px`,
             'column-gap': `${gap}px`,
             'column-fill': 'auto',
+            'column-height': 'auto',
+            'column-wrap': 'auto',
+            'row-gap': 'normal',
             ...(vertical
-                ? { 'width': `${width}px` }
+                ? { 'width': `${width}px`, 'height': `${height}px` }
                 : { 'height': `${height}px` }),
             'padding': vertical ? `${gap / 2}px 0` : `0 ${gap / 2}px`,
             'overflow': 'hidden',
@@ -339,8 +375,9 @@ class View {
         this.expand()
     }
     setImageSize() {
-        const { width, height, margin } = this.#layout
+        const { width, height, margin, centerGap } = this.#layout
         const vertical = this.#vertical
+        const pageWidth = centerGap ? width / 2 - centerGap : width - margin * 2
         const doc = this.document
         for (const el of doc.body.querySelectorAll('img, svg, video')) {
             // preserve max size if they are already set
@@ -350,7 +387,7 @@ class View {
                     ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
                     : `${height - margin * 2}px`,
                 'max-width': vertical
-                    ? `${width - margin * 2}px`
+                    ? `${pageWidth}px`
                     : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%'),
                 'object-fit': 'contain',
                 'page-break-inside': 'avoid',
@@ -362,14 +399,17 @@ class View {
     expand() {
         const { documentElement } = this.document
         if (this.#column) {
-            const side = this.#vertical ? 'height' : 'width'
-            const otherSide = this.#vertical ? 'width' : 'height'
+            const spread = Boolean(this.#layout.centerGap)
+            const vertical = this.#vertical && !spread
+            const rtl = this.#rtl || spread
+            const side = vertical ? 'height' : 'width'
+            const otherSide = vertical ? 'width' : 'height'
             const contentRect = this.#contentRange.getBoundingClientRect()
             const rootRect = documentElement.getBoundingClientRect()
             // offset caused by column break at the start of the page
             // which seem to be supported only by WebKit and only for horizontal writing
-            const contentStart = this.#vertical ? 0
-                : this.#rtl ? rootRect.right - contentRect.right : contentRect.left - rootRect.left
+            const contentStart = vertical ? 0
+                : rtl ? rootRect.right - contentRect.right : contentRect.left - rootRect.left
             const contentSize = contentStart + contentRect[side]
             const pageCount = Math.ceil(contentSize / this.#size)
             const expandedSize = pageCount * this.#size
@@ -381,8 +421,8 @@ class View {
             documentElement.style[side] = `${this.#size}px`
             if (this.#overlayer) {
                 this.#overlayer.element.style.margin = '0'
-                this.#overlayer.element.style.left = this.#vertical ? '0' : `${this.#size}px`
-                this.#overlayer.element.style.top = this.#vertical ? `${this.#size}px` : '0'
+                this.#overlayer.element.style.left = vertical ? '0' : `${this.#size}px`
+                this.#overlayer.element.style.top = vertical ? `${this.#size}px` : '0'
                 this.#overlayer.element.style[side] = `${expandedSize}px`
                 this.#overlayer.redraw()
             }
@@ -436,6 +476,7 @@ export class Paginator extends HTMLElement {
     #view
     #vertical = false
     #rtl = false
+    #docRtl = false
     #margin = 0
     #index = -1
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
@@ -676,8 +717,13 @@ export class Paginator extends HTMLElement {
         return this.#view
     }
     #beforeRender({ vertical, rtl, background }) {
-        this.#vertical = vertical
-        this.#rtl = rtl
+        // A vertical spread turns pages sideways, so navigation treats it as a
+        // horizontal right-to-left book.
+        const centerGap = vertical && this.getAttribute('flow') !== 'scrolled'
+            ? parseFloat(this.getAttribute('vertical-spread')) || 0 : 0
+        this.#vertical = vertical && !centerGap
+        this.#docRtl = rtl
+        this.#rtl = rtl || centerGap > 0
         this.#top.classList.toggle('vertical', vertical)
 
         // set background to `doc` background
@@ -730,7 +776,7 @@ export class Paginator extends HTMLElement {
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
         const columnWidth = (size / divisor) - gap
-        this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
+        this.setAttribute('dir', this.#rtl ? 'rtl' : 'ltr')
 
         const marginalDivisor = vertical
             ? Math.min(2, Math.ceil(width / maxInlineSize))
@@ -749,7 +795,7 @@ export class Paginator extends HTMLElement {
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
 
-        return { height, width, margin, gap, columnWidth }
+        return { height, width, margin, gap, columnWidth, centerGap }
     }
     render() {
         if (!this.#view) return
@@ -758,10 +804,9 @@ export class Paginator extends HTMLElement {
         // an iframe reloads), which used to lay horizontal pages out with the
         // vertical sizing rule and push text across the hinge. Trust the class.
         const vertical = this.#top.classList.contains('vertical')
-        this.#vertical = vertical
         this.#view.render(this.#beforeRender({
             vertical,
-            rtl: this.#rtl,
+            rtl: this.#docRtl,
         }))
         this.#scrollToAnchor(this.#anchor)
     }
@@ -945,7 +990,9 @@ export class Paginator extends HTMLElement {
         const { pages } = this
         if (!pages) return
         const textPages = pages - 2
-        const newPage = Math.round(anchor * (textPages - 1))
+        // inverse of the fraction reported by #afterScroll, so that restoring a
+        // saved position lands on the same page
+        const newPage = Math.max(0, Math.min(textPages - 1, Math.floor(anchor * textPages + 1e-3)))
         await this.#scrollToPage(newPage + 1, reason)
     }
     #getVisibleRange() {

@@ -3,12 +3,13 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import './EpubReader.css'
 import { READER_FONT_FAMILY } from '../../utils/readerFont'
-import { MIN_SPREAD_GUTTER } from '../../utils/viewportSegments'
+import { measureViewportHingeGap, MIN_SPREAD_GUTTER, supportsVerticalSpread } from '../../utils/viewportSegments'
 
 export interface TxtReaderHandle {
   next: () => Promise<void>
@@ -38,12 +39,20 @@ function parseScrollFraction(progress?: string): number {
   return isNaN(fraction) ? 0 : Math.max(0, Math.min(1, fraction))
 }
 
+function snapToSpread(offset: number, width: number): number {
+  return Math.round(offset / width) * width
+}
+
 const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
   ({ bookId, theme = 'light', initialProgress, writingMode, pageLayout, fontSize, tapZoneLayout = 'default', onCenterTap, onProgressChange }, ref) => {
     const containerRef = useRef<HTMLDivElement>(null)
     const [text, setText] = useState<string>('')
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState(false)
+    const verticalSpread = writingMode === 'vertical-rl' && pageLayout === 'spread' && supportsVerticalSpread()
+    const [spread, setSpread] = useState<{ width: number; height: number; gap: number; count: number } | null>(null)
+    const textRef = useRef<HTMLDivElement>(null)
+    const fractionRef = useRef(0)
 
     const onProgressChangeRef = useRef(onProgressChange)
     useEffect(() => { onProgressChangeRef.current = onProgressChange }, [onProgressChange])
@@ -74,6 +83,40 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
         })
     }, [bookId])
 
+    // Vertical spread: measure the screen, then how many spreads the text fills.
+    useLayoutEffect(() => {
+      const el = containerRef.current
+      if (!verticalSpread || !el) {
+        setSpread(null)
+        return
+      }
+      const measure = () => {
+        const width = el.clientWidth
+        const height = el.clientHeight
+        const gap = measureViewportHingeGap()
+        const range = document.createRange()
+        if (textRef.current) range.selectNodeContents(textRef.current)
+        const count = Math.max(1, Math.ceil((range.getBoundingClientRect().width + gap / 2) / width))
+        setSpread((old) => old && old.width === width && old.height === height && old.gap === gap && old.count === count
+          ? old : { width, height, gap, count })
+      }
+      measure()
+      const observer = new ResizeObserver(measure)
+      observer.observe(el)
+      document.fonts.addEventListener('loadingdone', measure)
+      return () => {
+        observer.disconnect()
+        document.fonts.removeEventListener('loadingdone', measure)
+      }
+    }, [verticalSpread, text, loading, fontSize, spread])
+
+    // Keep whole spreads on screen when the layout changes.
+    useLayoutEffect(() => {
+      const el = containerRef.current
+      if (!spread || !el || !progressRestoredRef.current) return
+      el.scrollLeft = -snapToSpread(fractionRef.current * (el.scrollWidth - el.clientWidth), spread.width)
+    }, [spread])
+
     // Restore scroll position after text is loaded and rendered
     useEffect(() => {
       if (loading || progressRestoredRef.current) return
@@ -81,6 +124,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       if (!el) return
 
       const fraction = initialFraction.current
+      fractionRef.current = fraction
       if (fraction <= 0) {
         progressRestoredRef.current = true
         return
@@ -95,7 +139,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
         if (isVertical) {
           // vertical-rl scrolls along scrollLeft (right-to-left, so negative)
           const maxScroll = c.scrollWidth - c.clientWidth
-          c.scrollLeft = -(fraction * maxScroll)
+          c.scrollLeft = -(verticalSpread ? snapToSpread(fraction * maxScroll, c.clientWidth) : fraction * maxScroll)
         } else {
           const maxScroll = c.scrollHeight - c.clientHeight
           c.scrollTop = fraction * maxScroll
@@ -125,6 +169,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
         fraction = maxScroll > 0 ? el.scrollTop / maxScroll : 0
       }
       fraction = Math.max(0, Math.min(1, fraction))
+      fractionRef.current = fraction
       onProgressChangeRef.current(`@@${fraction.toFixed(6)}@@1`)
     }, [writingMode])
 
@@ -162,10 +207,15 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       goToFraction: async (fraction: number) => {
         const el = containerRef.current
         if (!el) return
-        if (writingMode === 'vertical-rl') el.scrollLeft = -fraction * (el.scrollWidth - el.clientWidth)
+        if (writingMode === 'vertical-rl') {
+          const offset = fraction * (el.scrollWidth - el.clientWidth)
+          el.scrollLeft = -(verticalSpread ? snapToSpread(offset, el.clientWidth) : offset)
+        }
         else el.scrollTop = fraction * (el.scrollHeight - el.clientHeight)
       },
     }))
+
+    const content = loading ? '正在載入文字…' : error ? '無法載入書籍內容，請重新整理後重試。' : text
 
     const onNext = () => scrollForward()
     const onPrev = () => scrollBackward()
@@ -200,17 +250,19 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
           style={{
             width: '100%',
             height: '100%',
-            overflow: 'auto',
+            overflow: verticalSpread ? 'hidden' : 'auto',
             writingMode,
-            columnCount: pageLayout === 'spread' ? 2 : 1,
-            columnGap: pageLayout === 'spread'
+            position: 'relative',
+            // Even a single column would push overflowing text off the scroll axis.
+            columnCount: pageLayout === 'spread' && !verticalSpread ? 2 : 'auto',
+            columnGap: pageLayout === 'spread' && !verticalSpread
               ? `max(${MIN_SPREAD_GUTTER}px, 8%)`
               : undefined,
             columnFill: 'auto',
             fontFamily: READER_FONT_FAMILY,
             fontSize: `${fontSize}px`,
             lineHeight: 1.8,
-            padding: '1rem',
+            padding: verticalSpread ? 0 : '1rem',
             boxSizing: 'border-box',
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-word',
@@ -218,7 +270,29 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
             WebkitUserSelect: 'none',
           }}
         >
-          {loading ? '正在載入文字…' : error ? '無法載入書籍內容，請重新整理後重試。' : text}
+          {verticalSpread ? (
+            <>
+              <div
+                ref={textRef}
+                style={spread ? {
+                  boxSizing: 'border-box',
+                  width: spread.width,
+                  height: spread.height,
+                  padding: `48px ${spread.gap / 2}px`,
+                  columnWidth: spread.height - 96,
+                  columnHeight: `${spread.width / 2 - spread.gap}px`,
+                  columnWrap: 'wrap',
+                  columnGap: 0,
+                  rowGap: spread.gap,
+                  columnFill: 'auto',
+                } as React.CSSProperties : undefined}
+              >
+                {content}
+              </div>
+              {/* Pads the scroll area so the last page turn is a whole spread. */}
+              {spread && <div style={{ position: 'absolute', top: 0, right: 0, height: 1, width: spread.width * spread.count }} />}
+            </>
+          ) : content}
         </div>
       </div>
     )

@@ -30,8 +30,8 @@ async function openReader(page: any) {
   await page.waitForLoadState('networkidle')
   await page.getByText(testUser.name).click()
   await page.waitForURL('/library')
-  await page.getByText(testBook.title).click()
-  await page.waitForURL(`/reader/${testBook.id}`)
+  await page.getByRole('link', { name: `閱讀 ${testBook.title}` }).first().click()
+  await page.waitForURL((url) => url.pathname === `/reader/${testBook.id}`)
   // 等待 foliate-js 初始化
   await page.waitForSelector('foliate-paginator', { timeout: 10000 })
   await page.waitForTimeout(2000)

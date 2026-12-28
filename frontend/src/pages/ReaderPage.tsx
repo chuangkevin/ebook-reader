@@ -39,7 +39,7 @@ import ThemeSwitch from '../components/ThemeSwitch'
 import RouteState from '../components/RouteState'
 import { useDeviceTheme } from '../theme/deviceTheme'
 import { libraryReturn } from '../utils/navigation'
-import { getReaderPaneBounds, measureViewportSegments, HINGE_CLEARANCE } from '../utils/viewportSegments'
+import { getReaderPaneBounds, measureViewportSegments, supportsVerticalSpread, HINGE_CLEARANCE } from '../utils/viewportSegments'
 import { recoverProgress, saveProgress, waitForProgress } from '../utils/readingProgress'
 import type { TocItem } from '../types'
 
@@ -82,11 +82,11 @@ export default function ReaderPage() {
   const [viewportSegments, setViewportSegments] = useState(() => measureViewportSegments())
   const currentProgressStringRef = useRef('')
   const pageLayout = settings.pageLayout === 'spread' && isWideViewport ? 'spread' : 'single'
-  // Vertical writing always renders one page (foliate cannot split vertical
-  // columns into a spread). On a foldable that page must still sit on ONE
-  // screen, otherwise the text runs straight across the hinge. Use the
-  // single-page pane geometry whenever the effective layout is single.
-  const effectivePageLayout = settings.writingMode === 'vertical-rl' ? 'single' : pageLayout
+  // Browsers that cannot lay vertical writing out as a spread fall back to one
+  // page, which on a foldable must sit on ONE screen or the text runs straight
+  // across the hinge.
+  const effectivePageLayout =
+    settings.writingMode === 'vertical-rl' && !supportsVerticalSpread() ? 'single' : pageLayout
   const readerPaneBounds = getReaderPaneBounds(effectivePageLayout, viewportSegments)
   // Single-page mode on a spanned device sits on one screen; keep the pane's
   // hinge-adjacent edge clear so text never crowds the fold.
@@ -453,7 +453,9 @@ export default function ReaderPage() {
             left: readerPaneBounds?.left ?? 0,
             width: readerPaneBounds?.width ?? '100%',
             top: readerPaneBounds?.top ?? 0,
-            height: readerPaneBounds?.height ?? '100%',
+            // Side-by-side segments span the whole window; the toolbar and slider
+            // already take part of that height, so only a stacked pane limits it.
+            height: viewportSegments?.horizontal ? '100%' : (readerPaneBounds?.height ?? '100%'),
             overflow: 'hidden',
             ...hingeClearance,
           }}
