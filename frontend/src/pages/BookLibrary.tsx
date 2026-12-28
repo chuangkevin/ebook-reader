@@ -44,6 +44,7 @@ import { api } from '../services/api.service'
 import ThemeSwitch from '../components/ThemeSwitch'
 import { READER_FONT_FAMILY } from '../utils/readerFont'
 import { clearRecovery, waitForProgress } from '../utils/readingProgress'
+import { inApp } from '../utils/nativeApp'
 import { libraryReturn, routePath } from '../utils/navigation'
 import type { Book } from '../types/index'
 import UploadDialog from '../components/UploadDialog'
@@ -1174,6 +1175,11 @@ export default function BookLibrary() {
         }}
       >
         <Typography variant="caption">一本書，一段自己的時間。</Typography>
+        {!inApp && /Android/.test(navigator.userAgent) && (
+          <Typography variant="caption" component="a" href="/android/readflix.apk" color="primary">
+            下載 Android App
+          </Typography>
+        )}
         <Typography variant="caption">READFLIX · v{APP_VERSION}</Typography>
       </Box>
       <Dialog
@@ -1195,13 +1201,15 @@ export default function BookLibrary() {
             >
               選擇檔案
             </Button>
-            <Button
-              variant="outlined"
-              startIcon={<FolderIcon />}
-              onClick={() => openFilePicker(true)}
-            >
-              選擇資料夾
-            </Button>
+            {!inApp && (
+              <Button
+                variant="outlined"
+                startIcon={<FolderIcon />}
+                onClick={() => openFilePicker(true)}
+              >
+                選擇資料夾
+              </Button>
+            )}
           </Box>
         </DialogContent>
         <DialogActions>

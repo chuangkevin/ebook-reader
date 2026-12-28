@@ -1,0 +1,36 @@
+plugins { id 'com.android.application' }
+
+// 簽章放在 repo 外面；換了簽章，已經裝的人要先移除再裝
+def signing = new Properties()
+def signingFile = new File(System.getProperty('user.home'), '.config/readflix/android-signing.properties')
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace 'org.sisihome.readflix'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'org.sisihome.readflix'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        release {
+            if (signingFile.exists()) {
+                storeFile file(signing.storeFile)
+                storePassword signing.storePassword
+                keyAlias signing.keyAlias
+                keyPassword signing.storePassword
+            }
+        }
+    }
+    buildFeatures { buildConfig true }
+    buildTypes { release { minifyEnabled false; signingConfig signingConfigs.release } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies { implementation 'androidx.webkit:webkit:1.11.0' }

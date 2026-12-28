@@ -1,4 +1,5 @@
 import type { User, Book, ReaderSettings } from '../types/index'
+import { inApp } from '../utils/nativeApp'
 
 const BASE_URL = '/api'
 const API_BASE = BASE_URL
@@ -105,6 +106,14 @@ async function removeBook(bookId: string, userId: string): Promise<void> {
 
 // 批次下載：後端打包 zip，前端觸發瀏覽器存檔
 async function downloadBooksZip(bookIds: string[]): Promise<void> {
+  if (inApp) {
+    // App 裡的網頁存不了 blob，改成一本一本交給系統下載
+    for (const id of bookIds) {
+      window.location.href = `${API_BASE}/books/${id}/file?download=1`
+      await new Promise((resolve) => setTimeout(resolve, 800))
+    }
+    return
+  }
   const response = await fetch(`${API_BASE}/books/download-zip`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

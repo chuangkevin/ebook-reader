@@ -44,6 +44,20 @@ cd backend && npm run dev
 docker compose -f docker-compose.prod.yml up -d
 ```
 
+### Android App
+
+`android/` 是一個很薄的外殼，全螢幕開 <https://readflix.sisihome.org/>。畫面都在 `frontend/`，改網站不用重裝 App。
+
+- 安裝：用 Android 手機的瀏覽器開網站，書庫最下面有「下載 Android App」。
+- 更新：App 打開或回到前景時讀 `/android/latest.json`，有新版就在畫面下方顯示「更新」；按下去才下載，核對 sha256 後交給系統安裝。看書時不顯示。
+- 發布新版（只有改到 `android/` 才需要）：
+  1. `android/app/build.gradle` 的 `versionCode`、`versionName` 加上去。
+  2. 跑 `android/release.sh`，會更新 `frontend/public/android/` 的 APK 和 `latest.json`。
+  3. commit 並推上 `main`，網站部署完就生效。
+- 簽章在 `~/.config/readflix/`，不在 repo 裡。不可弄丟：換了簽章，已經裝的人要先移除再裝。
+- 本機測試：編 debug 版，`adb reverse tcp:4173 tcp:4173` 後用
+  `adb shell am start -n org.sisihome.readflix/.MainActivity --es base http://localhost:4173/` 開電腦上的網站。
+
 ## URL
 
 - Repo：<https://github.com/chuangkevin/ebook-reader>

@@ -1,7 +1,9 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Routes, Route, useLocation } from 'react-router-dom'
+import AppUpdate from './components/AppUpdate'
 import ReaderGate from './components/ReaderGate'
 import RouteState from './components/RouteState'
+import { inApp } from './utils/nativeApp'
 
 const UserSelectionScreen = lazy(() => import('./pages/UserSelectionScreen'))
 const BookLibrary = lazy(() => import('./pages/BookLibrary'))
@@ -60,6 +62,7 @@ function App() {
           />
         </Routes>
       </Suspense>
+      {inApp && <AppUpdate />}
     </BrowserRouter>
   )
 }
