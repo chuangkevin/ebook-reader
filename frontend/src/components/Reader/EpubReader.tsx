@@ -10,6 +10,8 @@ import './EpubReader.css'
 import { convertDoc } from '../../utils/opencc'
 import { measureViewportHingeGap, spreadGutterPx, supportsVerticalSpread } from '../../utils/viewportSegments'
 import { READER_FONT_FAMILY } from '../../utils/readerFont'
+import { applyStackedLines } from '../../utils/stackedLines'
+import { anchorAtTextOffset, textOffsetOf } from '../../utils/textPosition'
 // @ts-ignore
 import { SectionProgress } from '../../lib/foliate-js/progress.js'
 
@@ -80,12 +82,20 @@ function injectStyles(doc: Document, writingMode: string, fontSize: number, them
   `
 }
 
-function parseProgress(progress?: string): { chapterIndex: number; scrollFraction: number } | null {
+function parseProgress(progress?: string): { chapterIndex: number; scrollFraction: number; textOffset: number | null } | null {
   if (!progress) return null
   const parts = progress.split('@@').filter(Boolean)
   if (parts.length < 2) return null
-  return { chapterIndex: parseInt(parts[0], 10), scrollFraction: parseFloat(parts[1]) }
+  const textOffset = parts.length >= 5 ? parseInt(parts[4], 10) : NaN
+  return {
+    chapterIndex: parseInt(parts[0], 10),
+    scrollFraction: parseFloat(parts[1]),
+    textOffset: Number.isNaN(textOffset) ? null : textOffset,
+  }
 }
+
+const stackedGapPx = (paginator: HTMLElement, gap: number) =>
+  spreadGutterPx(measureViewportHingeGap(), paginator.clientHeight / 2, gap)
 
 function applyPageLayout(
   paginator: PaginatorLayoutTarget,
@@ -99,9 +109,12 @@ function applyPageLayout(
   // foliate-js stacks its two columns top and bottom in vertical writing, so a
   // vertical spread uses our own `vertical-spread` layout instead.
   const verticalSpread = pageLayout === 'spread' && !horizontal && supportsVerticalSpread()
-  // 'stacked' is exactly what foliate-js does with two columns: one band above
-  // the other, with the hinge in the gap between them.
-  const spread = horizontal ? pageLayout === 'spread' : pageLayout === 'stacked'
+  // 'stacked' is one page over both screens; its lines skip the hinge themselves.
+  const stacked = pageLayout === 'stacked' && !horizontal
+  const spread = pageLayout === 'spread' && horizontal
+  for (const { doc } of paginator.getContents?.() ?? []) {
+    if (doc) applyStackedLines(doc, stacked ? stackedGapPx(paginator, gap) : 0)
+  }
   paginator.setAttribute('max-column-count', spread ? '2' : '1')
   // Keep the top/bottom page margin tight; foliate-js defaults to 48px which
   // looks oversized for vertical writing on tall phone panes.
@@ -136,7 +149,7 @@ function applyPageLayout(
   paginator.removeAttribute('vertical-spread')
   // foliate-js sizes the gap from the text-flow extent (height in vertical).
   const flowSize = horizontal ? pageWidth : pageHeight
-  const pageFlowSize = horizontal ? pageWidth / perPage : pageHeight
+  const pageFlowSize = horizontal ? pageWidth / perPage : stacked ? pageHeight / 2 : pageHeight
 
   // Vertical writing lays lines across the width, so `gap` is the spacing
   // between those lines. Keep it proportional to the font size or the text
@@ -144,14 +157,14 @@ function applyPageLayout(
   const lineGap = Math.round(fontSize * 1.8)
   const gapSize = spread
     ? spreadGutterPx(measureViewportHingeGap(), pageFlowSize, gap)
-    : Math.max(pageFlowSize * gap, horizontal ? MARGIN * 2 : lineGap, MARGIN * 2)
+    : stacked ? MARGIN * 2 : Math.max(pageFlowSize * gap, horizontal ? MARGIN * 2 : lineGap, MARGIN * 2)
   const gapFraction = flowSize > 0 ? gapSize / flowSize : gap
   paginator.setAttribute('gap', `${gapFraction * 100}%`)
   // Never pin --_gap in pixels: foliate's JS reads it as a percentage
   // (parseFloat(value)/100), so "80px" would be read as 80% and blow the
   // column math apart. The percentage attribute below is the single source.
   // Removing it also drops the attribute's value and leaves foliate's 7%
-  // default, which is too narrow for a hinge between stacked bands.
+  // default, too wide for a page that already keeps its own margins.
   if (pageLayout !== 'stacked') top?.style.removeProperty('--_gap')
   top?.style.removeProperty('--_half-gap')
 
@@ -169,7 +182,7 @@ function applyPageLayout(
   // #beforeRender re-applies from its own cached #vertical. That class can
   // lag a writing-mode switch, so pin both extents in pixels: the grid then
   // uses our computed layout regardless of foliate's internal mode.
-  if (spread) {
+  if (spread || stacked) {
     top?.style.setProperty('--_max-width', `${Math.round(widthExtent)}px`)
     top?.style.setProperty('--_max-height', `${Math.round(heightExtent)}px`)
   } else {
@@ -190,14 +203,15 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
     const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
     const paginatorRef = useRef<HTMLElement>(null)
     const bookRef = useRef<any>(null)
-    const currentProgressRef = useRef<{ index: number; anchor: number } | null>(null)
-    const currentAnchorTextRef = useRef<string>('')  // layout-independent text marker for mode switch
+    // Where the reader last turned to; re-laying the page out never moves it.
+    const currentProgressRef = useRef<{ index: number; anchor: number; textOffset: number | null } | null>(null)
     const totalSectionsRef = useRef(0)
     const sectionProgressRef = useRef<any>(null)
     const modeSwitchingRef = useRef(false)
     const initializedLayoutRef = useRef(false)
     // Keep latest values accessible in event listeners without re-running effect
     const writingModeRef = useRef(writingMode)
+    const pageLayoutRef = useRef(pageLayout)
     const fontSizeRef = useRef(fontSize)
     const gapRef = useRef(gap)
     const themeRef = useRef(theme)
@@ -205,6 +219,7 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
     const onProgressChangeRef = useRef(onProgressChange)
 
     useEffect(() => { writingModeRef.current = writingMode }, [writingMode])
+    useEffect(() => { pageLayoutRef.current = pageLayout }, [pageLayout])
     useEffect(() => { fontSizeRef.current = fontSize }, [fontSize])
     useEffect(() => { gapRef.current = gap }, [gap])
     useEffect(() => { themeRef.current = theme }, [theme])
@@ -285,8 +300,6 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
       const pos = currentProgressRef.current
       if (!pos) return  // not yet initialized, skip
 
-      // Capture text marker BEFORE open() destroys the current iframe
-      const anchorText = currentAnchorTextRef.current
       modeSwitchingRef.current = true
       ;(async () => {
         try {
@@ -303,50 +316,10 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
           const adjacentIdx = pos.index > 0 ? pos.index - 1 : Math.min(pos.index + 1, totalSections - 1)
           await paginator.goTo({ index: adjacentIdx, anchor: 0 })
 
-          // Build a text-search anchor: finds the first 25 chars of saved text in the new doc.
-          // Because the section is freshly loaded, Paginator.#vertical now reflects the new writing
-          // mode, so the Range's client rects are processed by the correct rect mapper.
-          // Fallback to pos.anchor (stored fraction) if text is not found.
-          const anchor = anchorText
-            ? (doc: Document) => {
-                // Build a map of text nodes with their offsets in the concatenated text
-                const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
-                const nodes: { node: Node; start: number; len: number }[] = []
-                let fullText = ''
-                let nd: Node | null
-                while ((nd = walker.nextNode())) {
-                  const t = nd.textContent ?? ''
-                  nodes.push({ node: nd, start: fullText.length, len: t.length })
-                  fullText += t
-                }
-                // Strip whitespace from both for robust matching
-                const strip = (s: string) => s.replace(/[\s\r\n]+/g, '')
-                const cleanFull = strip(fullText)
-                const cleanSearch = strip(anchorText).slice(0, 20)
-                const matchIdx = cleanFull.indexOf(cleanSearch)
-                if (matchIdx < 0) return pos.anchor  // fallback
-                // Map clean index back to original fullText index
-                let cleanCount = 0
-                let origIdx = 0
-                for (let i = 0; i < fullText.length; i++) {
-                  if (!/[\s\r\n]/.test(fullText[i])) {
-                    if (cleanCount === matchIdx) { origIdx = i; break }
-                    cleanCount++
-                  }
-                }
-                // Find which node contains origIdx and create a Range
-                for (const n of nodes) {
-                  if (origIdx >= n.start && origIdx < n.start + n.len) {
-                    const offset = origIdx - n.start
-                    const range = doc.createRange()
-                    range.setStart(n.node, Math.min(offset, n.len))
-                    range.setEnd(n.node, Math.min(offset + 1, n.len))
-                    return range
-                  }
-                }
-                return pos.anchor  // fallback
-              }
-            : pos.anchor
+          const { textOffset } = pos
+          const anchor = textOffset === null
+            ? pos.anchor
+            : (doc: Document) => anchorAtTextOffset(doc, textOffset) ?? pos.anchor
           await paginator.goTo({ index: pos.index, anchor })
         } catch (e) { console.error('[ModeSwitch] error:', e) }
         // Keep mode switch lock a bit longer so first user tap doesn't race
@@ -394,6 +367,9 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
               if (openccModeRef.current !== 'none') {
                 convertDoc(doc, openccModeRef.current)
               }
+              if (pageLayoutRef.current === 'stacked' && writingModeRef.current === 'vertical-rl') {
+                applyStackedLines(doc, stackedGapPx(paginator, gapRef.current))
+              }
               // Sync paginator shadow DOM #background with current theme
               const bg = paginator.shadowRoot?.getElementById('background')
               if (bg) bg.style.background = (THEME_COLORS[themeRef.current] ?? THEME_COLORS.light).bg
@@ -402,12 +378,7 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
 
           function handleRelocate(e: CustomEvent) {
             if (destroyed) return
-            const { fraction, index, range } = e.detail ?? {}
-            // Save the first visible text as a layout-independent position marker
-            if (range?.toString) {
-              const text = range.toString().trim().slice(0, 50)
-              if (text) currentAnchorTextRef.current = text
-            }
+            const { fraction, index, range, reason } = e.detail ?? {}
             // Inject CSS to all currently loaded iframes
             try {
               const contents = paginator.getContents?.() ?? []
@@ -421,16 +392,19 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
               }
             } catch { /* ignore */ }
 
+            // 'anchor' is the same place laid out again (rotation, resize, font
+            // size); only the reader turning a page or jumping moves the position.
+            if (modeSwitchingRef.current || (reason === 'anchor' && currentProgressRef.current)) return
             if (typeof index === 'number' && typeof fraction === 'number') {
-              currentProgressRef.current = { index, anchor: fraction }
+              const textOffset = range ? textOffsetOf(range) : null
+              currentProgressRef.current = { index, anchor: fraction, textOffset }
               const sp = sectionProgressRef.current
               const size = e.detail?.size ?? 0
               const weightedFraction = sp
                 ? sp.getProgress(index, fraction, size).fraction
                 : (index + fraction) / (totalSectionsRef.current || 1)
-              settledProgress = `@@${index}@@${fraction}@@${totalSectionsRef.current}@@${weightedFraction}`
-              // Suppress progress saves during mode switching to avoid overwriting with reset position
-              if (!modeSwitchingRef.current && !restoring) {
+              settledProgress = `@@${index}@@${fraction}@@${totalSectionsRef.current}@@${weightedFraction}${textOffset === null ? '' : `@@${textOffset}`}`
+              if (!restoring) {
                 onProgressChangeRef.current(settledProgress)
               }
             }
@@ -451,13 +425,22 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
 
           // Restore progress
           const parsed = parseProgress(initialProgress)
-          if (parsed && (parsed.chapterIndex > 0 || parsed.scrollFraction > 0)) {
+          const savedOffset = parsed?.textOffset ?? null
+          if (parsed && savedOffset !== null) {
+            await paginator.goTo({
+              index: parsed.chapterIndex,
+              anchor: (doc: Document) => anchorAtTextOffset(doc, savedOffset) ?? parsed.scrollFraction,
+            })
+            currentProgressRef.current = { index: parsed.chapterIndex, anchor: parsed.scrollFraction, textOffset: savedOffset }
+          } else if (parsed && (parsed.chapterIndex > 0 || parsed.scrollFraction > 0)) {
             await paginator.goTo({ index: parsed.chapterIndex, anchor: parsed.scrollFraction })
           }
           if (!destroyed) {
             restoring = false
-            // Publish only the restored page, including the first page of a new book.
-            if (settledProgress) onProgressChangeRef.current(settledProgress)
+            // Publish the first page of a new book, or a position saved without a
+            // text offset. An exact one is left alone, or every rotation would
+            // move it to the start of whichever page it lands on.
+            if (settledProgress && savedOffset === null) onProgressChangeRef.current(settledProgress)
             setLoadState('ready')
           }
         } catch (err) {

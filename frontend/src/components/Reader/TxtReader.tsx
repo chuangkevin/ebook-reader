@@ -4,11 +4,13 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
 import './EpubReader.css'
 import { READER_FONT_FAMILY } from '../../utils/readerFont'
+import { stackedLineStyle } from '../../utils/stackedLines'
 import { measureViewportHingeGap, MIN_SPREAD_GUTTER, supportsVerticalSpread } from '../../utils/viewportSegments'
 
 export interface TxtReaderHandle {
@@ -39,7 +41,20 @@ function parseScrollFraction(progress?: string): number {
   return isNaN(fraction) ? 0 : Math.max(0, Math.min(1, fraction))
 }
 
+// Position in the text itself, so it survives a change of layout.
+function parseTextOffset(progress?: string): number | null {
+  const offset = parseInt(progress?.split('@@').filter(Boolean)[4] ?? '', 10)
+  return Number.isNaN(offset) ? null : offset
+}
+
 const STACKED_SIDE_MARGIN = 24
+const STACKED_EDGE_MARGIN = 24
+
+function progressString(fraction: number, offset: number | null): string {
+  // Same fields as an EPUB: the fourth is the share of the whole book.
+  const share = fraction.toFixed(6)
+  return `@@${share}@@1${offset === null ? '' : `@@${share}@@${offset}`}`
+}
 
 function snapToSpread(offset: number, width: number): number {
   return Math.round(offset / width) * width
@@ -52,18 +67,99 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState(false)
     const verticalSpread = writingMode === 'vertical-rl' && pageLayout !== 'single' && supportsVerticalSpread()
-    // Two bands, one above the other, instead of two pages side by side.
+    // One page over both screens, each line running down past the hinge.
     const stacked = pageLayout === 'stacked'
     const [spread, setSpread] = useState<{ width: number; height: number; gap: number; count: number } | null>(null)
     const textRef = useRef<HTMLDivElement>(null)
     const fractionRef = useRef(0)
+    const offsetRef = useRef(parseTextOffset(initialProgress))
+    const lines = useMemo(() => {
+      if (!stacked || !text) return null
+      let start = 0
+      return text.split('\n').map((line) => {
+        const item = { line, start }
+        start += line.length + 1
+        return item
+      })
+    }, [stacked, text])
+
+    // Kept between renders: a whole book is thousands of lines.
+    const stackedGap = spread?.gap
+    const stackedContent = useMemo(() => {
+      if (!lines || stackedGap === undefined) return null
+      const style = { minWidth: '1lh', ...stackedLineStyle(stackedGap) } as React.CSSProperties
+      return lines.map(({ line, start }) => <div key={start} style={style}>{line}</div>)
+    }, [lines, stackedGap])
 
     const onProgressChangeRef = useRef(onProgressChange)
     useEffect(() => { onProgressChangeRef.current = onProgressChange }, [onProgressChange])
 
     const initialFraction = useRef(parseScrollFraction(initialProgress))
     const progressRestoredRef = useRef(false)
-    const scrollingProgrammaticallyRef = useRef(false)
+    // Where the reader was last scrolled to by code, not by the user.
+    const settledScrollRef = useRef<number | null>(null)
+
+    // How far into the book the character at `offset` sits, along the scroll axis.
+    const distanceOf = useCallback((offset: number) => {
+      const el = containerRef.current
+      const root = textRef.current ?? el
+      if (!el || !root) return null
+      let node: Node | null = root.firstChild
+      let index = offset
+      if (lines) {
+        let low = 0, high = lines.length - 1
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2)
+          if (lines[mid].start <= offset) low = mid
+          else high = mid - 1
+        }
+        const block = root.children[low]
+        node = block?.firstChild ?? block ?? null
+        index = offset - lines[low].start
+      }
+      if (!node) return null
+      const range = document.createRange()
+      if (node.nodeType === Node.TEXT_NODE) {
+        const length = node.nodeValue!.length
+        index = Math.max(0, Math.min(index, length - 1))
+        range.setStart(node, index)
+        range.setEnd(node, Math.min(index + 1, length))
+      } else range.selectNode(node)
+      const rects = range.getClientRects()
+      const rect = rects[rects.length - 1] ?? range.getBoundingClientRect()
+      return el.getBoundingClientRect().right - rect.right - el.scrollLeft
+    }, [lines])
+
+    const firstVisibleOffset = useCallback(() => {
+      const el = containerRef.current
+      if (!el || !text || writingMode !== 'vertical-rl') return null
+      const start = -el.scrollLeft
+      let low = 0, high = text.length - 1
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if ((distanceOf(mid) ?? 0) >= start - 1) high = mid
+        else low = mid + 1
+      }
+      while (low < text.length - 1 && /\s/.test(text[low])) low++
+      return low
+    }, [text, writingMode, distanceOf])
+
+    // Show the saved position without counting it as the user moving.
+    const settle = useCallback(() => {
+      const el = containerRef.current
+      if (!el) return
+      if (writingMode === 'vertical-rl') {
+        const distance = offsetRef.current === null ? null : distanceOf(offsetRef.current)
+        const max = el.scrollWidth - el.clientWidth
+        el.scrollLeft = distance === null
+          ? -(verticalSpread ? snapToSpread(fractionRef.current * max, el.clientWidth) : fractionRef.current * max)
+          : -(verticalSpread ? Math.floor(distance / el.clientWidth) * el.clientWidth : distance)
+        settledScrollRef.current = el.scrollLeft
+      } else {
+        el.scrollTop = fractionRef.current * (el.scrollHeight - el.clientHeight)
+        settledScrollRef.current = el.scrollTop
+      }
+    }, [writingMode, verticalSpread, distanceOf])
 
     // Fetch text content
     useEffect(() => {
@@ -116,10 +212,8 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
 
     // Keep whole spreads on screen when the layout changes.
     useLayoutEffect(() => {
-      const el = containerRef.current
-      if (!spread || !el || !progressRestoredRef.current) return
-      el.scrollLeft = -snapToSpread(fractionRef.current * (el.scrollWidth - el.clientWidth), spread.width)
-    }, [spread])
+      if (spread && progressRestoredRef.current) settle()
+    }, [spread, settle])
 
     // Restore scroll position after text is loaded and rendered
     useEffect(() => {
@@ -129,7 +223,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
 
       const fraction = initialFraction.current
       fractionRef.current = fraction
-      if (fraction <= 0) {
+      if (fraction <= 0 && !offsetRef.current) {
         progressRestoredRef.current = true
         return
       }
@@ -137,21 +231,14 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       // Use rAF to ensure layout has settled after text render
       const raf = requestAnimationFrame(() => {
         if (!containerRef.current) return
-        const c = containerRef.current
-        const isVertical = writingMode === 'vertical-rl'
-        scrollingProgrammaticallyRef.current = true
-        if (isVertical) {
-          // vertical-rl scrolls along scrollLeft (right-to-left, so negative)
-          const maxScroll = c.scrollWidth - c.clientWidth
-          c.scrollLeft = -(verticalSpread ? snapToSpread(fraction * maxScroll, c.clientWidth) : fraction * maxScroll)
-        } else {
-          const maxScroll = c.scrollHeight - c.clientHeight
-          c.scrollTop = fraction * maxScroll
-        }
+        settle()
         progressRestoredRef.current = true
-        // Report initial progress so the book appears in "繼續閱讀"
-        onProgressChangeRef.current(`@@${fraction.toFixed(6)}@@1`)
-        setTimeout(() => { scrollingProgrammaticallyRef.current = false }, 100)
+        // Report initial progress so the book appears in "繼續閱讀"; an exact
+        // position is already saved and must not move when the device rotates.
+        if (offsetRef.current === null) {
+          offsetRef.current = firstVisibleOffset()
+          onProgressChangeRef.current(progressString(fraction, offsetRef.current))
+        }
       })
       return () => cancelAnimationFrame(raf)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -159,11 +246,13 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
 
     // Track scroll and report progress
     const handleScroll = useCallback(() => {
-      if (scrollingProgrammaticallyRef.current) return
       const el = containerRef.current
       if (!el) return
 
       const isVertical = writingMode === 'vertical-rl'
+      const settled = settledScrollRef.current
+      if (settled !== null && Math.abs((isVertical ? el.scrollLeft : el.scrollTop) - settled) < 1) return
+      settledScrollRef.current = null
       let fraction: number
       if (isVertical) {
         const maxScroll = el.scrollWidth - el.clientWidth
@@ -174,13 +263,15 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       }
       fraction = Math.max(0, Math.min(1, fraction))
       fractionRef.current = fraction
-      onProgressChangeRef.current(`@@${fraction.toFixed(6)}@@1`)
-    }, [writingMode])
+      offsetRef.current = firstVisibleOffset()
+      onProgressChangeRef.current(progressString(fraction, offsetRef.current))
+    }, [writingMode, firstVisibleOffset])
 
     // Scroll by one "page" forward
     const scrollForward = useCallback(() => {
       const el = containerRef.current
       if (!el) return
+      settledScrollRef.current = null
       const isVertical = writingMode === 'vertical-rl'
       if (isVertical) {
         // vertical-rl: positive scrollLeft moves left (which is "back"), negative is "forward"
@@ -194,6 +285,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
     const scrollBackward = useCallback(() => {
       const el = containerRef.current
       if (!el) return
+      settledScrollRef.current = null
       const isVertical = writingMode === 'vertical-rl'
       if (isVertical) {
         el.scrollLeft += el.clientWidth * (pageLayout !== 'single' ? 1 : 0.8)
@@ -211,6 +303,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       goToFraction: async (fraction: number) => {
         const el = containerRef.current
         if (!el) return
+        settledScrollRef.current = null
         if (writingMode === 'vertical-rl') {
           const offset = fraction * (el.scrollWidth - el.clientWidth)
           el.scrollLeft = -(verticalSpread ? snapToSpread(offset, el.clientWidth) : offset)
@@ -282,16 +375,16 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
                   boxSizing: 'border-box',
                   width: spread.width,
                   height: spread.height,
-                  padding: stacked ? `${spread.gap / 2}px ${STACKED_SIDE_MARGIN}px` : `24px ${spread.gap / 2}px`,
-                  columnWidth: stacked ? Math.floor(spread.height / 2 - spread.gap) : spread.height - 48,
+                  padding: stacked ? `${STACKED_EDGE_MARGIN}px ${STACKED_SIDE_MARGIN}px` : `24px ${spread.gap / 2}px`,
+                  columnWidth: spread.height - 48,
                   columnHeight: `${stacked ? spread.width - STACKED_SIDE_MARGIN * 2 : spread.width / 2 - spread.gap}px`,
                   columnWrap: 'wrap',
-                  columnGap: stacked ? spread.gap : 0,
+                  columnGap: 0,
                   rowGap: stacked ? STACKED_SIDE_MARGIN * 2 : spread.gap,
                   columnFill: 'auto',
                 } as React.CSSProperties : undefined}
               >
-                {content}
+                {stackedContent ?? content}
               </div>
               {/* Pads the scroll area so the last page turn is a whole spread. */}
               {spread && <div style={{ position: 'absolute', top: 0, right: 0, height: 1, width: spread.width * spread.count }} />}

@@ -197,10 +197,20 @@ test.describe('Surface Duo 展開直排', () => {
   test.use({ viewport: { width: 1080, height: 696 }, deviceScaleFactor: 2.5, contextOptions: { screen: { width: 1080, height: 720 } } })
 
   // 直著拿：上下兩個螢幕。狀態列 24px 在網頁上方，轉軸在螢幕 540px，也就是網頁內 516px。
+  // 同一個連線送，否則瀏覽器會以為尺寸沒變而不理會。
+  let cdp: import('@playwright/test').CDPSession
+  test.beforeEach(async ({ page }) => { cdp = await page.context().newCDPSession(page) })
+
   async function holdUpright(page: import('@playwright/test').Page) {
-    const cdp = await page.context().newCDPSession(page)
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 696, height: 1056, deviceScaleFactor: 2.5, mobile: false, screenWidth: 720, screenHeight: 1080 })
     await page.waitForTimeout(1500)
+    expect(await page.evaluate(() => innerWidth)).toBe(696)
+  }
+
+  async function holdSideways(page: import('@playwright/test').Page) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1080, height: 696, deviceScaleFactor: 2.5, mobile: false, screenWidth: 1080, screenHeight: 720 })
+    await page.waitForTimeout(1500)
+    expect(await page.evaluate(() => innerWidth)).toBe(1080)
   }
 
   async function openOnDuo(page: import('@playwright/test').Page, filePath: string, layout: 'single' | 'spread') {
@@ -237,7 +247,72 @@ test.describe('Surface Duo 展開直排', () => {
     return lines
   })
 
+  // 照內文順序走每個字：同一行只能往下，換行只能往左。crossing 是從上螢幕接到下螢幕的行數。
+  const readingOrder = (page: import('@playwright/test').Page) => page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator') as HTMLElement & { getContents(): { doc: Document }[] } | null
+    const doc = paginator ? paginator.getContents()[0].doc : document
+    const root = paginator ? doc.body : document.querySelector('[data-testid="txt-reader-content"]')!
+    const frame = doc.defaultView!.frameElement?.getBoundingClientRect()
+    // 邊距裡裁掉的字（上一頁、下一頁）看不到，不算。
+    const view = (paginator?.shadowRoot!.getElementById('container') ?? root).getBoundingClientRect()
+    const wrong: string[] = []
+    let crossing = 0
+    let last: { x: number; y: number } | null = null
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      const text = walker.currentNode.nodeValue!
+      for (let i = 0; i < text.length; i++) {
+        if (/\s/.test(text[i])) continue
+        const range = doc.createRange()
+        range.setStart(walker.currentNode, i)
+        range.setEnd(walker.currentNode, i + 1)
+        const rect = range.getBoundingClientRect()
+        const x = (rect.left + rect.right) / 2 + (frame?.left ?? 0), y = rect.top + (frame?.top ?? 0)
+        if (x < 0 || x > innerWidth || y < view.top || y > view.bottom) continue
+        if (last) {
+          const sameLine = Math.abs(x - last.x) < 10
+          if (sameLine ? y <= last.y : x > last.x) wrong.push(`${text.slice(Math.max(0, i - 5), i + 5)} ${Math.round(last.x)},${Math.round(last.y)} → ${Math.round(x)},${Math.round(y)}`)
+          if (sameLine && last.y < 516 && y > 516) crossing++
+        }
+        last = { x, y }
+      }
+    }
+    return { wrong, crossing }
+  })
+
+  const savedProgress = async () => {
+    const response = await fetch(`http://localhost:3003/api/users/${testUser!.id}/books/${testBook!.id}/progress`)
+    expect(response.ok).toBe(true)
+    return ((await response.json()) as { cfi: string }).cfi
+  }
+
   for (const [name, filePath] of [['EPUB', LONG_EPUB_PATH], ['TXT', LONG_TXT_PATH]]) {
+    for (const turns of [0, 1, 4, 7]) {
+      test(`${name} 翻 ${turns} 頁後來回轉向，進度和頁面都不變`, async ({ page }) => {
+        test.setTimeout(90_000)
+        await openOnDuo(page, filePath, 'single')
+        for (const [start, other] of [[holdSideways, holdUpright], [holdUpright, holdSideways]]) {
+          await start(page)
+          for (let turn = 0; turn < turns; turn++) {
+            await page.locator('.epub-tap-right').click()
+            await page.waitForTimeout(300)
+          }
+          await page.waitForTimeout(1500)
+          const lines = await visibleLines(page)
+          const progress = await savedProgress()
+          let otherLines: typeof lines | undefined
+          for (let round = 0; round < 3; round++) {
+            await other(page)
+            otherLines ??= await visibleLines(page)
+            expect(await visibleLines(page), `第 ${round} 輪轉過去`).toEqual(otherLines)
+            await start(page)
+            expect(await visibleLines(page), `第 ${round} 輪轉回來`).toEqual(lines)
+          }
+          expect(await savedProgress()).toBe(progress)
+        }
+      })
+    }
+
     test(`${name} 雙頁：每次翻頁中間都留白`, async ({ page }) => {
       await openOnDuo(page, filePath, 'spread')
       let both = 0
@@ -280,9 +355,7 @@ test.describe('Surface Duo 展開直排', () => {
       expect(Math.max(...lines.map(({ right }) => right))).toBeGreaterThan(586)
       expect(Math.min(...lines.map(({ top }) => top))).toBeLessThan(130)
       expect(Math.max(...lines.map(({ bottom }) => bottom))).toBeGreaterThan(880)
-      const cdp = await page.context().newCDPSession(page)
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1080, height: 696, deviceScaleFactor: 2.5, mobile: false, screenWidth: 1080, screenHeight: 720 })
-      await page.waitForTimeout(1500)
+      await holdSideways(page)
       await fills('轉回來')
     })
 
@@ -293,7 +366,6 @@ test.describe('Surface Duo 展開直排', () => {
         await openOnDuo(page, filePath, 'single')
         await page.locator('.epub-tap-right').click()
         await page.waitForTimeout(500)
-        const cdp = await page.context().newCDPSession(page)
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 })
         const rotate = async (steps: [number, number, number, number][]) => {
           for (const [width, height, screenWidth, screenHeight] of steps) {
@@ -329,7 +401,7 @@ test.describe('Surface Duo 展開直排', () => {
     }
 
     for (const layout of ['single', 'spread'] as const) {
-      test(`${name} 直著拿（${layout}）：上下兩段，轉軸留白`, async ({ page }) => {
+      test(`${name} 直著拿（${layout}）：每行貫穿上下螢幕，由右到左`, async ({ page }) => {
         await openOnDuo(page, filePath, layout)
         await holdUpright(page)
         const check = async (label: string) => {
@@ -341,8 +413,10 @@ test.describe('Surface Duo 展開直排', () => {
         }
         let both = 0
         for (let turn = 0; turn < 12; turn++) {
-          const lines = await check(`第 ${turn} 次翻頁`)
-          if (lines.some(({ bottom }) => bottom < 516) && lines.some(({ top }) => top > 516)) both++
+          await check(`第 ${turn} 次翻頁`)
+          const order = await readingOrder(page)
+          expect(order.wrong, `第 ${turn} 次翻頁`).toEqual([])
+          if (order.crossing > 3) both++
           await page.locator('.epub-tap-right').click()
           await page.waitForTimeout(300)
         }
