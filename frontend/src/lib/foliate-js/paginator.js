@@ -283,7 +283,8 @@ class View {
         })
     }
     render(layout) {
-        if (!layout) return
+        // a pending resize can still arrive after the reader was removed
+        if (!layout || !this.document) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
         if (this.#column) this.columnize(layout)

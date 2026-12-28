@@ -110,6 +110,10 @@ export default function ReaderPage() {
             : stackedSegments.top.height - areaTop,
         }
   const textPageLayout = stackedBands ? 'stacked' : pageLayout
+  // Rotating a foldable reopens the book at the current position: re-laying it
+  // out while the window is still changing size left the old size in place.
+  const screenArrangement = viewportSegments.horizontal ? 'side' : stackedSegments ? 'stacked' : 'one'
+  const textReaderKey = `${currentUser?.id}/${bookId}/${screenArrangement}`
   // Single-page mode on a spanned device sits on one screen; keep the pane's
   // hinge-adjacent edge clear so text never crowds the fold.
   const hingeClearance = readerPaneBounds && !stackedBands
@@ -484,11 +488,11 @@ export default function ReaderPage() {
         >
         {format === 'epub' && (
           <EpubReader
-            key={`${currentUser.id}/${bookId}`}
+            key={textReaderKey}
             ref={readerRef as React.Ref<EpubReaderHandle>}
             bookId={bookIdStr}
             userId={currentUser.id}
-            initialProgress={currentBook.progress}
+            initialProgress={currentProgressStringRef.current || currentBook.progress}
             writingMode={settings.writingMode}
             pageLayout={textPageLayout}
             fontSize={settings.fontSize}
@@ -527,12 +531,12 @@ export default function ReaderPage() {
 
         {format === 'txt' && (
           <TxtReader
-            key={`${currentUser.id}/${bookId}`}
+            key={textReaderKey}
             ref={readerRef as React.Ref<TxtReaderHandle>}
             theme={readingTheme}
             bookId={bookIdStr}
             userId={currentUser.id}
-            initialProgress={currentBook.progress}
+            initialProgress={currentProgressStringRef.current || currentBook.progress}
             writingMode={settings.writingMode}
             pageLayout={textPageLayout}
             fontSize={settings.fontSize}

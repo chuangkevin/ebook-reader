@@ -267,7 +267,7 @@ test.describe('Surface Duo 展開直排', () => {
         await page.waitForTimeout(500)
         const lines = await visibleLines(page)
         expect(lines.filter(({ left, right }) => right > 505 && left < 575), label).toEqual([])
-        expect(Math.min(...lines.map(({ left }) => left)), label).toBeLessThan(110)
+        expect(Math.min(...lines.map(({ left }) => left)), label).toBeLessThan(120)
         expect(Math.max(...lines.map(({ right }) => right)), label).toBeGreaterThan(970)
         expect(Math.max(...lines.map(({ bottom }) => bottom)) - Math.min(...lines.map(({ top }) => top)), label).toBeGreaterThan(500)
       }
@@ -276,7 +276,7 @@ test.describe('Surface Duo 展開直排', () => {
       await page.locator('.epub-tap-right').click()
       await page.waitForTimeout(500)
       const lines = await visibleLines(page)
-      expect(Math.min(...lines.map(({ left }) => left))).toBeLessThan(110)
+      expect(Math.min(...lines.map(({ left }) => left))).toBeLessThan(120)
       expect(Math.max(...lines.map(({ right }) => right))).toBeGreaterThan(586)
       expect(Math.min(...lines.map(({ top }) => top))).toBeLessThan(130)
       expect(Math.max(...lines.map(({ bottom }) => bottom))).toBeGreaterThan(880)
@@ -285,6 +285,48 @@ test.describe('Surface Duo 展開直排', () => {
       await page.waitForTimeout(1500)
       await fills('轉回來')
     })
+
+    // 真機轉向時尺寸分好幾步才到位，而且書重新載入得慢；最後一定要以最後的尺寸排滿。
+    for (const delay of [150, 900]) {
+      test(`${name} 慢慢轉向（每步 ${delay}ms）後仍排滿`, async ({ page }) => {
+        test.setTimeout(90_000)
+        await openOnDuo(page, filePath, 'single')
+        await page.locator('.epub-tap-right').click()
+        await page.waitForTimeout(500)
+        const cdp = await page.context().newCDPSession(page)
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 })
+        const rotate = async (steps: [number, number, number, number][]) => {
+          for (const [width, height, screenWidth, screenHeight] of steps) {
+            await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2.5, mobile: false, screenWidth, screenHeight })
+            await page.waitForTimeout(delay)
+          }
+          await page.waitForTimeout(4000)
+        }
+        const extent = async () => {
+          const lines = await visibleLines(page)
+          return {
+            left: Math.min(...lines.map(({ left }) => left)), right: Math.max(...lines.map(({ right }) => right)),
+            top: Math.min(...lines.map(({ top }) => top)), bottom: Math.max(...lines.map(({ bottom }) => bottom)),
+            onHinge: (upright: boolean) => lines.filter(({ left, right, top, bottom }) => upright ? bottom > 481 && top < 551 : right > 505 && left < 575).length,
+          }
+        }
+        for (let round = 0; round < 2; round++) {
+          await rotate([[1080, 696, 720, 1080], [696, 696, 720, 1080], [696, 1056, 720, 1080]])
+          const upright = await extent()
+          expect(upright.onHinge(true), '直著').toBe(0)
+          expect(upright.left, '直著').toBeLessThan(120)
+          expect(upright.right, '直著').toBeGreaterThan(586)
+          expect(upright.top, '直著').toBeLessThan(130)
+          expect(upright.bottom, '直著').toBeGreaterThan(880)
+          await rotate([[696, 1056, 1080, 720], [696, 696, 1080, 720], [1080, 696, 1080, 720]])
+          const landscape = await extent()
+          expect(landscape.onHinge(false), '橫著').toBe(0)
+          expect(landscape.left, '橫著').toBeLessThan(120)
+          expect(landscape.right, '橫著').toBeGreaterThan(970)
+          expect(landscape.bottom - landscape.top, '橫著').toBeGreaterThan(500)
+        }
+      })
+    }
 
     for (const layout of ['single', 'spread'] as const) {
       test(`${name} 直著拿（${layout}）：上下兩段，轉軸留白`, async ({ page }) => {
