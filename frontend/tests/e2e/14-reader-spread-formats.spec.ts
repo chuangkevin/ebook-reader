@@ -196,6 +196,13 @@ test('直排在小螢幕維持單欄且四邊邊距完整', async ({ page }) => 
 test.describe('Surface Duo 展開直排', () => {
   test.use({ viewport: { width: 1080, height: 696 }, deviceScaleFactor: 2.5, contextOptions: { screen: { width: 1080, height: 720 } } })
 
+  // 直著拿：上下兩個螢幕。狀態列 24px 在網頁上方，轉軸在螢幕 540px，也就是網頁內 516px。
+  async function holdUpright(page: import('@playwright/test').Page) {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 696, height: 1056, deviceScaleFactor: 2.5, mobile: false, screenWidth: 720, screenHeight: 1080 })
+    await page.waitForTimeout(1500)
+  }
+
   async function openOnDuo(page: import('@playwright/test').Page, filePath: string, layout: 'single' | 'spread') {
     testUser = await createUser(`__test14_${Date.now()}`)
     testBook = await uploadBook(filePath, testUser.id)
@@ -215,14 +222,16 @@ test.describe('Surface Duo 展開直排', () => {
     const root = paginator ? doc.body : document.querySelector('[data-testid="txt-reader-content"]')!
     const frame = doc.defaultView!.frameElement?.getBoundingClientRect()
     const offset = frame?.left ?? 0
-    const lines: { left: number; right: number; top: number; text: string }[] = []
+    const lines: { left: number; right: number; top: number; bottom: number; text: string }[] = []
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
     while (walker.nextNode()) {
       const range = doc.createRange()
       range.selectNodeContents(walker.currentNode)
       for (const rect of range.getClientRects()) {
         const left = rect.left + offset, right = rect.right + offset
-        if (rect.height > 0 && right > 0 && left < innerWidth) lines.push({ left, right, top: rect.top + (frame?.top ?? 0), text: walker.currentNode.textContent!.slice(0, 12) })
+        const top = rect.top + (frame?.top ?? 0), bottom = rect.bottom + (frame?.top ?? 0)
+        const view = (paginator ?? root).getBoundingClientRect()
+        if (rect.height > 0 && right > 0 && left < innerWidth && bottom > view.top && top < view.bottom) lines.push({ left, right, top, bottom, text: walker.currentNode.textContent!.slice(0, 12) })
       }
     }
     return lines
@@ -251,17 +260,75 @@ test.describe('Surface Duo 展開直排', () => {
       expect(await visibleLines(page)).toEqual(before)
     })
 
-    test(`${name} 單頁：文字只在一個螢幕`, async ({ page }) => {
+    test(`${name} 選單頁也用滿兩個螢幕，轉向後重新排滿`, async ({ page }) => {
       await openOnDuo(page, filePath, 'single')
-      const box = (await page.locator('.epub-reader-root').boundingBox())!
-      expect(box.x + box.width).toBeLessThanOrEqual(540)
-      const area = (await page.locator('.epub-reader-root').locator('xpath=../..').boundingBox())!
-      expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height + 1)
-
-      const before = await visibleLines(page)
+      const fills = async (label: string) => {
+        await page.locator('.epub-tap-right').click()
+        await page.waitForTimeout(500)
+        const lines = await visibleLines(page)
+        expect(lines.filter(({ left, right }) => right > 505 && left < 575), label).toEqual([])
+        expect(Math.min(...lines.map(({ left }) => left)), label).toBeLessThan(110)
+        expect(Math.max(...lines.map(({ right }) => right)), label).toBeGreaterThan(970)
+        expect(Math.max(...lines.map(({ bottom }) => bottom)) - Math.min(...lines.map(({ top }) => top)), label).toBeGreaterThan(500)
+      }
+      await fills('一開始')
+      await holdUpright(page)
       await page.locator('.epub-tap-right').click()
       await page.waitForTimeout(500)
-      expect(await visibleLines(page)).not.toEqual(before)
+      const lines = await visibleLines(page)
+      expect(Math.min(...lines.map(({ left }) => left))).toBeLessThan(110)
+      expect(Math.max(...lines.map(({ right }) => right))).toBeGreaterThan(586)
+      expect(Math.min(...lines.map(({ top }) => top))).toBeLessThan(130)
+      expect(Math.max(...lines.map(({ bottom }) => bottom))).toBeGreaterThan(880)
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1080, height: 696, deviceScaleFactor: 2.5, mobile: false, screenWidth: 1080, screenHeight: 720 })
+      await page.waitForTimeout(1500)
+      await fills('轉回來')
+    })
+
+    for (const layout of ['single', 'spread'] as const) {
+      test(`${name} 直著拿（${layout}）：上下兩段，轉軸留白`, async ({ page }) => {
+        await openOnDuo(page, filePath, layout)
+        await holdUpright(page)
+        const check = async (label: string) => {
+          const lines = await visibleLines(page)
+          expect(lines.length, label).toBeGreaterThan(0)
+          expect(lines.filter(({ top, bottom }) => bottom > 481 && top < 551), label).toEqual([])
+          expect(lines.filter(({ left, right, top, bottom }) => left < 0 || right > 696 || top < 0 || bottom > 1056), label).toEqual([])
+          return lines
+        }
+        let both = 0
+        for (let turn = 0; turn < 12; turn++) {
+          const lines = await check(`第 ${turn} 次翻頁`)
+          if (lines.some(({ bottom }) => bottom < 516) && lines.some(({ top }) => top > 516)) both++
+          await page.locator('.epub-tap-right').click()
+          await page.waitForTimeout(300)
+        }
+        expect(both).toBeGreaterThan(3)
+
+        await page.locator('.epub-tap-left').click()
+        await page.waitForTimeout(1500)
+        const before = await check('往回翻')
+        await page.reload()
+        await page.waitForTimeout(2500)
+        expect(await check('重新開書')).toEqual(before)
+
+        await page.getByRole('button', { name: '全螢幕閱讀' }).click()
+        await page.waitForTimeout(1000)
+        await check('全螢幕')
+      })
+    }
+
+    test(`${name} 橫排直著拿：文字只在上面的螢幕`, async ({ page }) => {
+      await openOnDuo(page, filePath, 'single')
+      await holdUpright(page)
+      await page.getByRole('button', { name: '閱讀設定' }).click()
+      await page.getByRole('button', { name: '橫排' }).click()
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(2000)
+      const box = (await page.locator('.epub-reader-root').boundingBox())!
+      expect(box.y + box.height).toBeLessThanOrEqual(490)
+      expect(box.height).toBeGreaterThan(300)
     })
   }
 })

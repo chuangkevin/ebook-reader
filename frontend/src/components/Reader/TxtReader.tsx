@@ -24,7 +24,7 @@ interface TxtReaderProps {
   userId: string
   initialProgress?: string
   writingMode: 'vertical-rl' | 'horizontal-tb'
-  pageLayout: 'single' | 'spread'
+  pageLayout: 'single' | 'spread' | 'stacked'
   fontSize: number
   tapZoneLayout?: 'default' | 'bottom-next' | 'bottom-prev'
   onCenterTap?: () => void
@@ -39,6 +39,8 @@ function parseScrollFraction(progress?: string): number {
   return isNaN(fraction) ? 0 : Math.max(0, Math.min(1, fraction))
 }
 
+const STACKED_SIDE_MARGIN = 24
+
 function snapToSpread(offset: number, width: number): number {
   return Math.round(offset / width) * width
 }
@@ -49,7 +51,9 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
     const [text, setText] = useState<string>('')
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState(false)
-    const verticalSpread = writingMode === 'vertical-rl' && pageLayout === 'spread' && supportsVerticalSpread()
+    const verticalSpread = writingMode === 'vertical-rl' && pageLayout !== 'single' && supportsVerticalSpread()
+    // Two bands, one above the other, instead of two pages side by side.
+    const stacked = pageLayout === 'stacked'
     const [spread, setSpread] = useState<{ width: number; height: number; gap: number; count: number } | null>(null)
     const textRef = useRef<HTMLDivElement>(null)
     const fractionRef = useRef(0)
@@ -96,7 +100,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
         const gap = measureViewportHingeGap()
         const range = document.createRange()
         if (textRef.current) range.selectNodeContents(textRef.current)
-        const count = Math.max(1, Math.ceil((range.getBoundingClientRect().width + gap / 2) / width))
+        const count = Math.max(1, Math.ceil((range.getBoundingClientRect().width + (stacked ? STACKED_SIDE_MARGIN : gap / 2)) / width))
         setSpread((old) => old && old.width === width && old.height === height && old.gap === gap && old.count === count
           ? old : { width, height, gap, count })
       }
@@ -108,7 +112,7 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
         observer.disconnect()
         document.fonts.removeEventListener('loadingdone', measure)
       }
-    }, [verticalSpread, text, loading, fontSize, spread])
+    }, [verticalSpread, stacked, text, loading, fontSize, spread])
 
     // Keep whole spreads on screen when the layout changes.
     useLayoutEffect(() => {
@@ -180,9 +184,9 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       const isVertical = writingMode === 'vertical-rl'
       if (isVertical) {
         // vertical-rl: positive scrollLeft moves left (which is "back"), negative is "forward"
-      el.scrollLeft -= el.clientWidth * (pageLayout === 'spread' ? 1 : 0.8)
+      el.scrollLeft -= el.clientWidth * (pageLayout !== 'single' ? 1 : 0.8)
       } else {
-        el.scrollTop += el.clientHeight * (pageLayout === 'spread' ? 1 : 0.8)
+        el.scrollTop += el.clientHeight * (pageLayout !== 'single' ? 1 : 0.8)
       }
     }, [writingMode, pageLayout])
 
@@ -192,9 +196,9 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
       if (!el) return
       const isVertical = writingMode === 'vertical-rl'
       if (isVertical) {
-        el.scrollLeft += el.clientWidth * (pageLayout === 'spread' ? 1 : 0.8)
+        el.scrollLeft += el.clientWidth * (pageLayout !== 'single' ? 1 : 0.8)
       } else {
-        el.scrollTop -= el.clientHeight * (pageLayout === 'spread' ? 1 : 0.8)
+        el.scrollTop -= el.clientHeight * (pageLayout !== 'single' ? 1 : 0.8)
       }
     }, [writingMode, pageLayout])
 
@@ -278,12 +282,12 @@ const TxtReader = forwardRef<TxtReaderHandle, TxtReaderProps>(
                   boxSizing: 'border-box',
                   width: spread.width,
                   height: spread.height,
-                  padding: `48px ${spread.gap / 2}px`,
-                  columnWidth: spread.height - 96,
-                  columnHeight: `${spread.width / 2 - spread.gap}px`,
+                  padding: stacked ? `${spread.gap / 2}px ${STACKED_SIDE_MARGIN}px` : `24px ${spread.gap / 2}px`,
+                  columnWidth: stacked ? Math.floor(spread.height / 2 - spread.gap) : spread.height - 48,
+                  columnHeight: `${stacked ? spread.width - STACKED_SIDE_MARGIN * 2 : spread.width / 2 - spread.gap}px`,
                   columnWrap: 'wrap',
-                  columnGap: 0,
-                  rowGap: spread.gap,
+                  columnGap: stacked ? spread.gap : 0,
+                  rowGap: stacked ? STACKED_SIDE_MARGIN * 2 : spread.gap,
                   columnFill: 'auto',
                 } as React.CSSProperties : undefined}
               >

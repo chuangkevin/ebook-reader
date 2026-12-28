@@ -39,7 +39,7 @@ import ThemeSwitch from '../components/ThemeSwitch'
 import RouteState from '../components/RouteState'
 import { useDeviceTheme } from '../theme/deviceTheme'
 import { libraryReturn } from '../utils/navigation'
-import { getReaderPaneBounds, measureViewportSegments, supportsVerticalSpread, HINGE_CLEARANCE } from '../utils/viewportSegments'
+import { getReaderPaneBounds, isSpannedSurfaceDuo, measureViewportSegments, supportsVerticalSpread, HINGE_CLEARANCE } from '../utils/viewportSegments'
 import { recoverProgress, saveProgress, waitForProgress } from '../utils/readingProgress'
 import type { TocItem } from '../types'
 
@@ -81,16 +81,38 @@ export default function ReaderPage() {
   const [isWideViewport, setIsWideViewport] = useState(() => window.matchMedia('(min-width: 768px)').matches)
   const [viewportSegments, setViewportSegments] = useState(() => measureViewportSegments())
   const currentProgressStringRef = useRef('')
-  const pageLayout = settings.pageLayout === 'spread' && isWideViewport ? 'spread' : 'single'
+  // A Duo held open like a book always fills both screens; one page would leave
+  // half the device blank.
+  const fillsBothScreens = isSpannedSurfaceDuo() && currentBook?.format !== 'pdf'
+  const pageLayout =
+    (settings.pageLayout === 'spread' || fillsBothScreens) && isWideViewport ? 'spread' : 'single'
   // Browsers that cannot lay vertical writing out as a spread fall back to one
   // page, which on a foldable must sit on ONE screen or the text runs straight
   // across the hinge.
   const effectivePageLayout =
     settings.writingMode === 'vertical-rl' && !supportsVerticalSpread() ? 'single' : pageLayout
-  const readerPaneBounds = getReaderPaneBounds(effectivePageLayout, viewportSegments)
+  // Screens one above the other: vertical writing fills both as two bands with
+  // the hinge between them; anything else stays on the top screen.
+  const stackedSegments = viewportSegments.horizontal ? null : viewportSegments.stacked
+  const stackedBands =
+    Boolean(stackedSegments) && settings.writingMode === 'vertical-rl' &&
+    currentBook?.format !== 'pdf' && supportsVerticalSpread()
+  const areaTop = fullscreen ? 0 : TOOLBAR_HEIGHT
+  const readerPaneBounds = !stackedSegments
+    ? getReaderPaneBounds(effectivePageLayout, viewportSegments)
+    : currentBook?.format === 'pdf'
+      ? null
+      : {
+          ...stackedSegments.top,
+          // The toolbar already covers part of the top screen.
+          height: stackedBands
+            ? stackedSegments.top.height + stackedSegments.bottom.top - areaTop * 2
+            : stackedSegments.top.height - areaTop,
+        }
+  const textPageLayout = stackedBands ? 'stacked' : pageLayout
   // Single-page mode on a spanned device sits on one screen; keep the pane's
   // hinge-adjacent edge clear so text never crowds the fold.
-  const hingeClearance = readerPaneBounds
+  const hingeClearance = readerPaneBounds && !stackedBands
     ? viewportSegments?.horizontal
       ? { paddingRight: `${HINGE_CLEARANCE}px` }
       : viewportSegments?.stacked
@@ -468,7 +490,7 @@ export default function ReaderPage() {
             userId={currentUser.id}
             initialProgress={currentBook.progress}
             writingMode={settings.writingMode}
-            pageLayout={pageLayout}
+            pageLayout={textPageLayout}
             fontSize={settings.fontSize}
             gap={settings.gap}
             theme={readingTheme}
@@ -512,7 +534,7 @@ export default function ReaderPage() {
             userId={currentUser.id}
             initialProgress={currentBook.progress}
             writingMode={settings.writingMode}
-            pageLayout={pageLayout}
+            pageLayout={textPageLayout}
             fontSize={settings.fontSize}
             tapZoneLayout={settings.tapZoneLayout}
             onCenterTap={() => {

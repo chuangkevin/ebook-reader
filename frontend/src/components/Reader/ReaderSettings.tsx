@@ -163,7 +163,7 @@ export default function ReaderSettings({ open, onClose, userId }: ReaderSettings
           <ToggleButton value="spread">雙頁</ToggleButton>
         </ToggleButtonGroup>
         <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
-          窄螢幕會自動以單頁顯示。
+          窄螢幕會自動以單頁顯示；Surface Duo 攤開時會用滿兩個螢幕。
         </Typography>
       </Box>
 

@@ -37,7 +37,7 @@ interface EpubReaderProps {
   userId: string
   initialProgress?: string
   writingMode: 'vertical-rl' | 'horizontal-tb'
-  pageLayout: 'single' | 'spread'
+  pageLayout: 'single' | 'spread' | 'stacked'
   fontSize: number
   gap?: number
   theme?: 'light' | 'sepia' | 'dark'
@@ -89,7 +89,7 @@ function parseProgress(progress?: string): { chapterIndex: number; scrollFractio
 
 function applyPageLayout(
   paginator: PaginatorLayoutTarget,
-  pageLayout: 'single' | 'spread',
+  pageLayout: 'single' | 'spread' | 'stacked',
   gap: number,
   writingMode: 'vertical-rl' | 'horizontal-tb',
   render = false,
@@ -99,11 +99,13 @@ function applyPageLayout(
   // foliate-js stacks its two columns top and bottom in vertical writing, so a
   // vertical spread uses our own `vertical-spread` layout instead.
   const verticalSpread = pageLayout === 'spread' && !horizontal && supportsVerticalSpread()
-  const spread = pageLayout === 'spread' && horizontal
+  // 'stacked' is exactly what foliate-js does with two columns: one band above
+  // the other, with the hinge in the gap between them.
+  const spread = horizontal ? pageLayout === 'spread' : pageLayout === 'stacked'
   paginator.setAttribute('max-column-count', spread ? '2' : '1')
   // Keep the top/bottom page margin tight; foliate-js defaults to 48px which
   // looks oversized for vertical writing on tall phone panes.
-  const MARGIN = 24
+  const MARGIN = verticalSpread || pageLayout === 'stacked' ? 12 : 24
   paginator.setAttribute('margin', `${MARGIN}px`)
   const top = paginator.shadowRoot?.getElementById('top') as HTMLElement | null
   top?.style.setProperty('--_max-column-count-portrait', spread ? '2' : '1')
@@ -148,7 +150,9 @@ function applyPageLayout(
   // Never pin --_gap in pixels: foliate's JS reads it as a percentage
   // (parseFloat(value)/100), so "80px" would be read as 80% and blow the
   // column math apart. The percentage attribute below is the single source.
-  top?.style.removeProperty('--_gap')
+  // Removing it also drops the attribute's value and leaves foliate's 7%
+  // default, which is too narrow for a hinge between stacked bands.
+  if (pageLayout !== 'stacked') top?.style.removeProperty('--_gap')
   top?.style.removeProperty('--_half-gap')
 
   // foliate-js renders the actual gap as g/(1-g) of the flow size, and the
@@ -158,7 +162,7 @@ function applyPageLayout(
   // Page margin follows the 邊距 slider so it visibly changes the layout.
   const sideMargin = Math.min(72, Math.max(16, Math.round(pageFlowSize * gap)))
   const gapPx = gapFraction < 1 ? gapSize / (1 - gapFraction) : gapSize
-  const widthExtent = Math.max(0, pageWidth - 2 * Math.max(sideMargin, gapPx / 2))
+  const widthExtent = Math.max(0, pageWidth - 2 * Math.max(sideMargin, pageLayout === 'stacked' ? 32 : gapPx / 2))
   const heightExtent = Math.max(0, pageHeight - MARGIN * 2)
   // Foliate's grid resolves --_max-width from --_max-inline-size (horizontal)
   // or --_max-block-size (vertical), keyed off the .vertical class that its
@@ -229,7 +233,14 @@ const EpubReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
         }
       }
       window.addEventListener('resize', reflowOnResize)
-      return () => window.removeEventListener('resize', reflowOnResize)
+      // Rotating a foldable resizes the window first and the reader pane a
+      // render later; without this the text keeps the old orientation's size.
+      const observer = new ResizeObserver(reflowOnResize)
+      if (paginatorRef.current) observer.observe(paginatorRef.current)
+      return () => {
+        window.removeEventListener('resize', reflowOnResize)
+        observer.disconnect()
+      }
     }, [pageLayout, gap, loadState])
 
     // Re-inject CSS when fontSize/theme/openccMode changes (no position reset needed)

@@ -112,6 +112,17 @@ export function measureViewportSegments(): ViewportSegments {
   // the same (still sensible) centre split.
   const viewWidth = window.innerWidth
   const viewHeight = window.innerHeight
+  if (isStackedSurfaceDuo()) {
+    // The status bar sits above the page, so the hinge is not at its centre.
+    const hinge = viewHeight - window.screen.height / 2
+    return {
+      horizontal: null,
+      stacked: resolveStackedViewportSegments(
+        { left: 0, width: viewWidth, top: 0, height: hinge - 24 },
+        { left: 0, width: viewWidth, top: hinge + 24, height: viewHeight - hinge - 24 },
+      ),
+    }
+  }
   if (
     isSpannedSurfaceDuo() ||
     (viewWidth >= 1300 && viewWidth <= 1450 && viewHeight >= 550 && viewHeight <= 950 &&
@@ -129,11 +140,20 @@ export function supportsVerticalSpread(): boolean {
 
 // Android WebView on Surface Duo reports no segments, and its CSS size depends
 // on the display density, so recognise the pair of panels by physical pixels.
-function isSpannedSurfaceDuo(): boolean {
+export function isSpannedSurfaceDuo(): boolean {
   const { width, height } = window.screen
   const ratio = window.devicePixelRatio
   return Math.abs(width * ratio - 2700) <= 6 && Math.abs(height * ratio - 1800) <= 6
     && Math.abs(window.innerWidth - width) <= 2
+}
+
+// The same pair of panels held upright, one screen above the other. The
+// navigation bar takes a strip off the side, so allow a narrower window.
+function isStackedSurfaceDuo(): boolean {
+  const { width, height } = window.screen
+  const ratio = window.devicePixelRatio
+  return Math.abs(width * ratio - 1800) <= 6 && Math.abs(height * ratio - 2700) <= 6
+    && window.innerWidth >= width * 0.9 && window.innerHeight >= height * 0.9
 }
 
 // Edge ≥97 on spanned foldables publishes the segment rects here; other
